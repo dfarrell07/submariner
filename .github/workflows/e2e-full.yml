@@ -26,7 +26,6 @@ jobs:
             cable_driver: 'wireguard'
         include:
           - external_net: 'external-net'
-            globalnet: ''
           - external_net: 'external-net'
             globalnet: 'globalnet'
     steps:
