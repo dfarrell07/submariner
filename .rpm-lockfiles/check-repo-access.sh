@@ -1,13 +1,15 @@
 #!/bin/bash
-# Check repository access for Submariner RPM dependencies
+# Quick check of repository access for Submariner RPM dependencies
 #
-# Shows which packages are accessible on which architectures.
-# Requires Red Hat entitlement certificates in /etc/pki/entitlement/
+# Tests if repos are accessible (subscription entitlements).
+# For full package verification, use: verify-packages.sh
+#
+# Requires: curl, entitlement certs in /etc/pki/entitlement/
 
 set -euo pipefail
 
 # Colors
-R='\033[31m' G='\033[32m' Y='\033[33m' B='\033[1m' N='\033[0m'
+R='\033[31m' G='\033[32m' B='\033[1m' N='\033[0m'
 
 # Find entitlement cert
 CERT=$(find /etc/pki/entitlement -name "*.pem" ! -name "*-key.pem" 2>/dev/null | head -1)
