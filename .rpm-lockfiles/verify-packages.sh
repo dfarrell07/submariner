@@ -45,7 +45,10 @@ podman run --rm \
         rm -f /etc/yum.repos.d/*.repo 2>/dev/null
 
         for comp in gateway route-agent globalnet; do
-            echo -e "${B}$comp${N}"
+            # Extract repo names (without $basearch) for display
+            repos=$(grep "^\[" /lf/$comp/*.repo | sed "s/.*\[//; s/\]//; s/-\$basearch//g" |
+                    grep -v "debug\|source" | sort -u | tr "\n" " ")
+            echo -e "${B}$comp${N} (repos: $repos)"
 
             # Copy repos and fix cert IDs to match current host
             for repo in /lf/$comp/*.repo; do
@@ -54,37 +57,58 @@ podman run --rm \
             dnf clean all &>/dev/null
 
             pkgs=$(sed -n "/^packages:/,/^[a-z]/p" /lf/$comp/rpms.in.yaml | grep "^ *-" | sed "s/.*- //")
-            arches=$(sed -n "/^arches:/,/^[a-z]/p" /lf/$comp/rpms.in.yaml | grep "^ *-" | sed "s/.*- //")
-            pkg_list=$(echo $pkgs | tr "\n" " " | sed 's/ $//')
-            pkg_count=$(echo $pkgs | wc -w)
+            pkg_display=$(echo $pkgs)  # space-separated for display
+            pkg_count=$(echo $pkg_display | wc -w)
+            arches="x86_64 aarch64 ppc64le s390x"
 
+            # Query all arches in parallel (packages + bash for access check)
+            tmpdir=$(mktemp -d)
+            for arch in $arches; do
+                (
+                    found=$(dnf -q repoquery --forcearch="$arch" $pkgs 2>/dev/null |
+                            sed "s/-[0-9].*$//" | sort -u | grep . || true)
+                    echo "$found" > "$tmpdir/$arch"
+                    # Also check bash to detect repo access issues
+                    dnf -q repoquery --forcearch="$arch" bash 2>/dev/null | grep -q . && echo "1" > "$tmpdir/${arch}_access" || true
+                ) &
+            done
+            wait
+
+            # Process results in order
             for arch in $arches; do
                 printf "  %-8s " "$arch"
-
-                # Query ALL packages at once (faster)
-                found_pkgs=$(dnf -q repoquery --forcearch="$arch" $pkg_list 2>/dev/null |
-                             sed "s/-[0-9].*$//" | sort -u)
-                found=$(echo "$found_pkgs" | grep -c . || echo 0)
-
-                if ((found == pkg_count)); then
-                    echo -e "${G}$found OK${N}: $pkg_list"
-                elif ((found == 0)); then
-                    echo -e "${Y}no access${N}"
+                found=$(cat "$tmpdir/$arch")
+                if [[ -z "$found" ]]; then
+                    found_count=0
                 else
-                    # Find which packages are missing
+                    found_count=$(echo "$found" | wc -l)
+                fi
+
+                if ((found_count == pkg_count)); then
+                    echo -e "${G}OK${N}: $pkg_display"
+                elif ((found_count == 0)); then
+                    # Check if repo access issue or packages missing
+                    if [[ ! -f "$tmpdir/${arch}_access" ]]; then
+                        echo -e "${R}NO REPO ACCESS${N} (subscription lacks $arch)"
+                    else
+                        echo -e "${R}MISSING${N}: $pkg_display"
+                    fi
+                else
+                    # Partial - find which are missing
                     ok="" missing=""
                     for pkg in $pkgs; do
-                        if echo "$found_pkgs" | grep -q "^${pkg}$"; then
+                        if echo "$found" | grep -q "^${pkg}$"; then
                             ok+=" $pkg"
                         else
                             missing+=" $pkg"
                         fi
                     done
-                    echo -e "${R}$found/$pkg_count${N}"
-                    echo -e "    ${G}found:${N}$ok"
-                    echo -e "    ${R}missing:${N}$missing"
+                    echo -e "${Y}PARTIAL${N}"
+                    echo -e "      ${G}ok:${N}$ok"
+                    echo -e "      ${R}missing:${N}$missing"
                 fi
             done
+            rm -rf "$tmpdir"
 
             rm -f /etc/yum.repos.d/*.repo
             echo
