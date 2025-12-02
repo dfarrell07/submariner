@@ -65,9 +65,10 @@ podman run --rm \
             tmpdir=$(mktemp -d)
             for arch in $arches; do
                 (
-                    found=$(dnf -q repoquery --forcearch="$arch" $pkgs 2>/dev/null |
-                            sed "s/-[0-9].*$//" | sort -u | grep . || true)
-                    echo "$found" > "$tmpdir/$arch"
+                    # Get pkg@repo format, simplify repo names (remove arch, -rpms suffix)
+                    dnf -q repoquery --forcearch="$arch" --queryformat="%{name}@%{repoid}\n" $pkgs 2>/dev/null |
+                        sed "s/-for-rhel-9-[^-]*//; s/-for-ubi-9-[^-]*//; s/-9-for-[^-]*//; s/-rpms$//" |
+                        sort -u | grep . > "$tmpdir/$arch" || true
                     # Also check bash to detect repo access issues
                     dnf -q repoquery --forcearch="$arch" bash 2>/dev/null | grep -q . && echo "1" > "$tmpdir/${arch}_access" || true
                 ) &
@@ -77,7 +78,7 @@ podman run --rm \
             # Process results in order
             for arch in $arches; do
                 printf "  %-8s " "$arch"
-                found=$(cat "$tmpdir/$arch")
+                found=$(cat "$tmpdir/$arch" 2>/dev/null || true)
                 if [[ -z "$found" ]]; then
                     found_count=0
                 else
@@ -85,7 +86,8 @@ podman run --rm \
                 fi
 
                 if ((found_count == pkg_count)); then
-                    echo -e "${G}OK${N}: $pkg_display"
+                    # Show packages with their repos
+                    echo -e "${G}OK${N}: $(echo "$found" | tr "\n" " ")"
                 elif ((found_count == 0)); then
                     # Check if repo access issue or packages missing
                     if [[ ! -f "$tmpdir/${arch}_access" ]]; then
@@ -97,8 +99,9 @@ podman run --rm \
                     # Partial - find which are missing
                     ok="" missing=""
                     for pkg in $pkgs; do
-                        if echo "$found" | grep -q "^${pkg}$"; then
-                            ok+=" $pkg"
+                        pkg_with_repo=$(echo "$found" | grep "^${pkg}@" || true)
+                        if [[ -n "$pkg_with_repo" ]]; then
+                            ok+=" $pkg_with_repo"
                         else
                             missing+=" $pkg"
                         fi
