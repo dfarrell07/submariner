@@ -13,5 +13,5 @@ packages:
 arches:
   - x86_64
   - aarch64
-  - ppc64le
-  - s390x
+# Note: ppc64le and s390x excluded - require beta/EUS repos with different base
+# paths that can't be templated with $basearch substitution

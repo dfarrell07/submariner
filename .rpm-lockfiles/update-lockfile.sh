@@ -40,8 +40,9 @@ if [ ! -s "${HOME}/.docker/config.json" ]; then
 fi
 
 # Verify certificate IDs in .repo files match actual certificates
+# Note: Skip .repo files that use $SSL_CLIENT_CERT variable (Konflux-compatible format)
 CURRENT_CERT_ID=$(ls /etc/pki/entitlement/*.pem 2>/dev/null | grep -v key | head -1 | xargs basename | sed 's/.pem//')
-REPO_CERT_IDS=$(grep -h "sslclientcert.*pem" "${REPO_ROOT}/.rpm-lockfiles"/*/*.repo 2>/dev/null | sed 's/.*\/\([0-9]*\)\.pem/\1/' | sort -u)
+REPO_CERT_IDS=$(grep -h "sslclientcert.*pem" "${REPO_ROOT}/.rpm-lockfiles"/*/*.repo 2>/dev/null | grep -v '\$SSL_CLIENT_CERT' | sed 's/.*\/\([0-9]*\)\.pem/\1/' | sort -u)
 
 if [ -n "$CURRENT_CERT_ID" ] && [ -n "$REPO_CERT_IDS" ]; then
   MISMATCHES=$(echo "$REPO_CERT_IDS" | grep -v "^${CURRENT_CERT_ID}$" || true)
@@ -56,10 +57,11 @@ if [ -n "$CURRENT_CERT_ID" ] && [ -n "$REPO_CERT_IDS" ]; then
   fi
 fi
 
-# Create a temporary directory for entitlement certificates to avoid SELinux issues.
+# Create a temporary directory for certificates to avoid SELinux issues.
 # The trap command ensures the temporary directory is cleaned up on script exit.
-entitlements_dir=$(mktemp -d)
-trap 'rm -rf -- "$entitlements_dir"' EXIT
+certs_dir=$(mktemp -d)
+trap 'rm -rf -- "$certs_dir"' EXIT
+mkdir -p "$certs_dir/entitlement" "$certs_dir/rhsm-ca"
 
 update_component_lockfile() {
   local component=$1
@@ -73,19 +75,46 @@ update_component_lockfile() {
   echo "--- Updating RPM lockfile for component: ${component} ---"
 
   # Clear and re-copy certificates for each component to ensure a clean state.
-  rm -rf "${entitlements_dir:?}"/*
-  cp -r /etc/pki/entitlement/* "${entitlements_dir}"
+  rm -rf "${certs_dir:?}/entitlement"/* "${certs_dir:?}/rhsm-ca"/*
+  cp -r /etc/pki/entitlement/* "${certs_dir}/entitlement/" 2>/dev/null || true
+  cp -r /etc/rhsm/ca/* "${certs_dir}/rhsm-ca/" 2>/dev/null || true
+
+  # Extract architectures from rpms.in.yaml
+  local arches
+  arches=$(sed -n '/^arches:/,/^[a-z]/p' "${REPO_ROOT}/${lockfile_dir}/rpms.in.yaml" | \
+           grep '^ *-' | sed 's/.*- //' | tr '\n' ' ')
+
+  # Build --arch flags for rpm-lockfile-prototype
+  local arch_flags=""
+  for arch in $arches; do
+    arch_flags="${arch_flags} --arch ${arch}"
+  done
+
+  # Find the certificate ID for DNF_VAR_ environment variables
+  # This is needed when .repo files use $SSL_CLIENT_CERT and $SSL_CLIENT_KEY variables
+  local cert_file
+  cert_file=$(ls "${certs_dir}/entitlement"/*.pem 2>/dev/null | grep -v key | head -1)
+  local cert_id
+  cert_id=$(basename "${cert_file}" .pem)
 
   podman run --rm -v "${REPO_ROOT}:/workspace:z" \
-         -v "${entitlements_dir}:/etc/pki/entitlement:ro,Z" \
+         -v "${certs_dir}/entitlement:/etc/pki/entitlement:ro,Z" \
+         -v "${certs_dir}/rhsm-ca:/etc/rhsm/ca:ro,Z" \
          -v "${HOME}/.docker/config.json:/run/containers/0/auth.json:ro,Z" \
+         -e "DNF_VAR_SSL_CLIENT_CERT=/etc/pki/entitlement/${cert_id}.pem" \
+         -e "DNF_VAR_SSL_CLIENT_KEY=/etc/pki/entitlement/${cert_id}-key.pem" \
          registry.access.redhat.com/ubi9/ubi:latest \
          /bin/bash -c "
            set -x
            cd /workspace/${lockfile_dir}
+
+           # Disable subscription-manager plugin to avoid conflicts
+           mkdir -p /etc/dnf/plugins
+           echo -e '[main]\nenabled=0' > /etc/dnf/plugins/subscription-manager.conf
+
            dnf install -y python3-pip git skopeo
            pip3 install git+https://github.com/konflux-ci/rpm-lockfile-prototype.git
-           rpm-lockfile-prototype --allowerasing rpms.in.yaml
+           rpm-lockfile-prototype --allowerasing ${arch_flags} rpms.in.yaml
          "
 
   echo "--- Lockfile for ${component} updated successfully. ---"
