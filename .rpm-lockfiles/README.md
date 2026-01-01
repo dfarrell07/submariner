@@ -24,7 +24,7 @@ Activation Keys. Create or modify a key with required repos:
 **Notes:**
 
 - BaseOS and AppStream are auto-enabled; only additional repos listed above need to be added.
-- s390x gateway uses EUS repos configured in `.repo` files (no activation key changes needed).
+- s390x gateway can use EUS repos configured in `.repo` files (no activation key changes needed).
 - ppc64le/s390x fast-datapath repos exist but require different subscriptions (see Blocking Issues).
 
 ### Register Your System
@@ -49,15 +49,15 @@ sudo subscription-manager register --org="YOUR_ORG_ID" --activationkey="YOUR_KEY
 
 | Component | x86_64 | aarch64 | ppc64le | s390x |
 |-----------|--------|---------|---------|-------|
-| gateway   | OK     | OK      | 403     | EUS   |
+| gateway   | OK     | OK      | 403     | 403*  |
 | route-agent | OK   | OK      | 403     | 403   |
 | globalnet | OK     | OK      | OK      | OK    |
 
 **Legend:**
 
 - OK = working with standard RHEL 9 repos or UBI (public)
-- EUS = working with Extended Update Support repos (see s390x EUS Solution)
 - 403 = repos inaccessible with current subscription (see Blocking Issues)
+- 403* = standard repos blocked, but EUS repos accessible (see s390x EUS Solution)
 
 ## s390x EUS Solution
 
@@ -65,14 +65,12 @@ Standard RHEL 9 repos return 403 for s390x with self-serve subscriptions. Howeve
 **EUS (Extended Update Support) repos are accessible** and contain all required packages
 for the gateway component.
 
-The solution (implemented on release branches for gateway):
+To implement gateway s390x builds:
 
 1. Add `skip_if_unavailable = 1` to standard repo entries (allows graceful fallback)
 2. Add s390x-specific EUS repo entries pointing to `content/eus/rhel9/9.4/s390x/`
 3. Add s390x to `rpms.in.yaml` arches and regenerate lockfile
 4. Add `linux/s390x` to Tekton pipeline build-platforms
-
-See release-0.22 branch for working implementation.
 
 **Note:** This solution does NOT work for route-agent because openvswitch2.17 (from
 fast-datapath repo) is not available in any s390x repo we can access.
@@ -104,7 +102,7 @@ May require OpenShift Platform Plus or enterprise subscription with ppc64le enti
 | libreswan | RHEL 9 AppStream |
 | iproute, kmod, shadow-utils | UBI (public) |
 
-libreswan is **not in UBI** - only RHEL 9 AppStream. s390x uses EUS repos; ppc64le requires a different subscription.
+libreswan is **not in UBI** - only RHEL 9 AppStream. s390x can use EUS repos; ppc64le requires a different subscription.
 
 ### route-agent
 
@@ -135,8 +133,8 @@ route-agent  openvswitch   fast-datapath    OK      OK      403     403
 globalnet    iptables-nft  UBI (public)     OK      OK      OK      OK
 ```
 
-**Note:** gateway s390x shows 403 because the script tests standard repos. The EUS repos
-(configured in `.repo` files on release branches) are accessible - see s390x EUS Solution.
+**Note:** gateway s390x shows 403 because the script tests standard repos. EUS repos
+are accessible and can be configured in `.repo` files - see s390x EUS Solution.
 
 ### Detailed Package Verification
 
@@ -147,21 +145,17 @@ globalnet    iptables-nft  UBI (public)     OK      OK      OK      OK
 Example output (actual results depend on your subscription):
 
 ```text
-gateway (repos: rhel-9-for-appstream-rpms rhel-9-for-baseos-rpms + s390x EUS)
+gateway (repos: rhel-9-for-appstream-rpms rhel-9-for-baseos-rpms)
   x86_64   OK: iproute@rhel-baseos kmod@rhel-baseos libreswan@rhel-appstream shadow-utils@rhel-baseos
   aarch64  OK: iproute@rhel-baseos kmod@rhel-baseos libreswan@rhel-appstream shadow-utils@rhel-baseos
   ppc64le  NO REPO ACCESS (subscription lacks ppc64le)
-  s390x    OK: iproute@rhel-eus-baseos kmod@rhel-eus-baseos libreswan@rhel-eus-appstream ...
+  s390x    NO REPO ACCESS (subscription lacks s390x)
 
-route-agent (repos: fast-datapath-for-rhel-9-rpms ubi-9-for-baseos-rpms)
+route-agent (repos: fast-datapath-for-rhel-9-rpms ubi-9-for-appstream-rpms ubi-9-for-baseos-rpms)
   x86_64   OK: openvswitch2.17@fast-datapath dnf-plugins-core@ubi-baseos ...
   aarch64  OK: openvswitch2.17@fast-datapath dnf-plugins-core@ubi-baseos ...
-  ppc64le  PARTIAL
-      ok: dnf-plugins-core@ubi-baseos grep@ubi-baseos iproute@ubi-baseos ...
-      missing: openvswitch2.17
-  s390x    PARTIAL
-      ok: dnf-plugins-core@ubi-baseos grep@ubi-baseos iproute@ubi-baseos ...
-      missing: openvswitch2.17
+  ppc64le  NO REPO ACCESS (subscription lacks ppc64le)
+  s390x    NO REPO ACCESS (subscription lacks s390x)
 
 globalnet (repos: ubi-9-for-baseos-rpms)
   x86_64   OK: grep@ubi-baseos iproute@ubi-baseos ipset@ubi-baseos iptables-nft@ubi-baseos
